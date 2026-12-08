@@ -3,25 +3,20 @@ import os
 import random
 import time
 import requests
-
-try:
-    from curl_cffi import requests as vinted_requests
-    USE_CFFI = True
-except ImportError:
-    vinted_requests = requests
-    USE_CFFI = False
+from vinted_scraper import VintedWrapper
 
 # ==========================================
-# TES RECHERCHES VINTED (modifie ici)
+# TES RECHERCHES VINTED (remet tes 3 blocs ici)
 # ==========================================
 SEARCHES = [
     {
         "name": "billie eilish",
         "query": "Billie eilish",
         "max_price": None,
+        "catalog_ids": None,
         "excluded": [],
     },
-    {
+   {
         "name": "What was i made for",
         "query": "What was i made for",
         "max_price": None,
@@ -35,23 +30,11 @@ SEARCHES = [
         "catalog_ids":3041,
         "excluded": [],
     },
-    # Copie-colle un bloc {...}, ci-dessus pour ajouter d'autres recherches
 ]
 
 WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "")
 SEEN_FILE = "seen_ids.json"
 MAX_SEEN_IDS = 2000
-
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/131.0.0.0 Safari/537.36"
-    ),
-    "Accept": "application/json, text/plain, */*",
-    "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
-    "Referer": "https://www.vinted.fr/",
-}
 
 
 def load_seen_ids():
@@ -60,9 +43,11 @@ def load_seen_ids():
     try:
         with open(SEEN_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-            return (data if isinstance(data, list) else []), False
+            if isinstance(data, list) and len(data) > 0:
+                return data, False
+            return [], True
     except Exception:
-        return [], False
+        return [], True
 
 
 def save_seen_ids(seen_ids):
@@ -71,23 +56,7 @@ def save_seen_ids(seen_ids):
         json.dump(trimmed, f, indent=2)
 
 
-def create_vinted_session():
-    session = (
-        vinted_requests.Session(impersonate="chrome")
-        if USE_CFFI
-        else vinted_requests.Session()
-    )
-    session.headers.update(HEADERS)
-    try:
-        resp = session.get("https://www.vinted.fr/", timeout=15)
-        if resp.status_code != 200:
-            print(f"[Info] Accueil Vinted a répondu {resp.status_code}")
-    except Exception as e:
-        print(f"[Erreur] Impossible de joindre Vinted : {e}")
-    return session
-
-
-def fetch_items(session, search):
+def fetch_items(wrapper, search):
     params = {
         "search_text": search["query"],
         "order": "newest_first",
@@ -96,23 +65,16 @@ def fetch_items(session, search):
     }
     if search.get("max_price") is not None:
         params["price_to"] = search["max_price"]
+    if search.get("catalog_ids"):
+        params["catalog_ids"] = search["catalog_ids"]
 
-    url = "https://www.vinted.fr/api/v2/catalog/items"
     try:
-        resp = session.get(url, params=params, timeout=15)
-        if resp.status_code in (401, 403):
-            print(f"[Info] Rafraîchissement des cookies ({resp.status_code})...")
-            session.get("https://www.vinted.fr/", timeout=15)
-            time.sleep(2.0)
-            resp = session.get(url, params=params, timeout=15)
-
-        if resp.status_code != 200:
-            print(f"[Alerte] Statut {resp.status_code} pour '{search['name']}'")
-            return []
-
-        return resp.json().get("items", [])
+        data = wrapper.search(params=params)
+        if isinstance(data, dict):
+            return data.get("items", [])
+        return []
     except Exception as e:
-        print(f"[Erreur] Requête échouée pour '{search['name']}' : {e}")
+        print(f"[Alerte] Erreur pour '{search['name']}' : {e}")
         return []
 
 
@@ -184,9 +146,7 @@ def main():
 
     seen_ids, is_first_run = load_seen_ids()
     seen_set = set(seen_ids)
-    session = create_vinted_session()
-
-    print(f"Exécution lancée (mode {'curl_cffi' if USE_CFFI else 'requests'}).")
+    wrapper = VintedWrapper("https://www.vinted.fr")
 
     updated = False
     new_items_count = 0
@@ -195,8 +155,11 @@ def main():
         if index > 0:
             time.sleep(random.uniform(1.5, 3.0))
 
-        items = fetch_items(session, search)
-        for item in reversed(items):
+        items = fetch_items(wrapper, search)
+        print(f"[{search['name']}] {len(items)} annonce(s) récupérée(s).")
+
+        ordered_items = list(reversed(items))
+        for pos, item in enumerate(ordered_items):
             item_id = item.get("id")
             if not item_id or item_id in seen_set:
                 continue
@@ -208,7 +171,8 @@ def main():
             if is_excluded(item, search.get("excluded", [])):
                 continue
 
-            if not is_first_run:
+            # Au tout premier lancement réussi, on envoie juste la plus récente pour tester Discord
+            if not is_first_run or pos == len(ordered_items) - 1:
                 send_discord_alert(item, search["name"])
                 new_items_count += 1
                 time.sleep(0.8)
@@ -216,10 +180,7 @@ def main():
     if updated or is_first_run:
         save_seen_ids(seen_ids)
 
-    if is_first_run:
-        print(f"Initialisation terminée : {len(seen_ids)} annonces déjà en ligne mémorisées.")
-    else:
-        print(f"Terminé : {new_items_count} nouvelle(s) annonce(s) envoyée(s) sur Discord.")
+    print(f"Terminé : {new_items_count} alerte(s) envoyée(s) sur Discord.")
 
 
 if __name__ == "__main__":
