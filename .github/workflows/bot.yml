@@ -25,7 +25,7 @@ jobs:
       - name: Installer les dépendances
         run: |
           pip install -r requirements.txt
-          pip install curl_cffi
+          pip install vinted-scraper
 
       - name: Lancer le bot Vinted
         env:
