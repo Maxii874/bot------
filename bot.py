@@ -66,8 +66,7 @@ def fetch_items(wrapper, search):
     if search.get("max_price") is not None:
         params["price_to"] = search["max_price"]
     if search.get("catalog_ids"):
-        params["catalog_ids"] = search["catalog_ids"]
-
+        params["attribute_ids[catalog]"] = str(search["catalog_ids"])
     try:
         data = wrapper.search(params=params)
         if isinstance(data, dict):
